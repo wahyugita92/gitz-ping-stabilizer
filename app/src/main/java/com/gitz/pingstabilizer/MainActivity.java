@@ -1,6 +1,7 @@
 package com.gitz.pingstabilizer;
 
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Build;
@@ -9,6 +10,12 @@ import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileReader;
+import java.util.ArrayList;
+import java.util.List;
 
 public class MainActivity extends Activity {
     private TextView statusText;
@@ -54,7 +61,14 @@ public class MainActivity extends Activity {
             statusText.setText("Pemantauan dihentikan");
         });
 
-        TextView note = text("Saat aktif, notifikasi permanen akan muncul dan pengukuran berjalan setiap 3 detik meski lu membuka Mobile Legends.", 13, 0xFFB8C2D8, false);
+        Button history = new Button(this);
+        history.setText("Lihat riwayat pengukuran");
+        LinearLayout.LayoutParams historyParams = params();
+        historyParams.topMargin = dp(8);
+        root.addView(history, historyParams);
+        history.setOnClickListener(v -> showHistory());
+
+        TextView note = text("Saat aktif, notifikasi permanen akan muncul dan pengukuran berjalan setiap 3 detik meski lu membuka Mobile Legends. Hasil tersimpan otomatis di HP.", 13, 0xFFB8C2D8, false);
         LinearLayout.LayoutParams noteParams = params();
         noteParams.topMargin = dp(28);
         root.addView(note, noteParams);
@@ -71,6 +85,31 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent);
         else startService(intent);
         statusText.setText("Memulai pemantauan… cek notifikasi");
+    }
+
+    private void showHistory() {
+        File file = new File(getFilesDir(), "ping-history.csv");
+        if (!file.exists()) {
+            new AlertDialog.Builder(this).setTitle("Riwayat pengukuran")
+                    .setMessage("Belum ada data. Aktifkan pemantauan terlebih dahulu.")
+                    .setPositiveButton("OK", null).show();
+            return;
+        }
+        List<String> lines = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(new FileReader(file))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                lines.add(line);
+                if (lines.size() > 40) lines.remove(0);
+            }
+        } catch (Exception e) {
+            lines.add("Gagal membaca riwayat: " + e.getMessage());
+        }
+        StringBuilder report = new StringBuilder();
+        for (String line : lines) report.append(line).append("\n");
+        new AlertDialog.Builder(this).setTitle("Riwayat pengukuran (terbaru)")
+                .setMessage(report.toString())
+                .setPositiveButton("Tutup", null).show();
     }
 
     private TextView text(String value, int size, int color, boolean bold) {
