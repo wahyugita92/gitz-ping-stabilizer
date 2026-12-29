@@ -2,10 +2,13 @@ package com.gitz.pingstabilizer;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.NotificationManager;
+import android.app.ActivityManager;
 import android.content.Intent;
 import android.graphics.Typeface;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.widget.Button;
 import android.widget.LinearLayout;
@@ -24,6 +27,7 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         buildScreen();
+        restoreStaleDndIfNeeded();
     }
 
     private void buildScreen() {
@@ -81,10 +85,46 @@ public class MainActivity extends Activity {
     }
 
     private void startMonitoring() {
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !manager.isNotificationPolicyAccessGranted()) {
+            statusText.setText("Izinkan akses Jangan Ganggu, lalu tekan Aktifkan pemantauan lagi.");
+            try {
+                startActivity(new Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS));
+            } catch (Exception e) {
+                new AlertDialog.Builder(this)
+                        .setTitle("Izin Jangan Ganggu")
+                        .setMessage("Buka Pengaturan Android dan izinkan akses Jangan Ganggu untuk Gitz Ping Stabilizer.")
+                        .setPositiveButton("OK", null).show();
+            }
+            return;
+        }
         Intent intent = new Intent(this, PingMonitorService.class);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(intent);
         else startService(intent);
-        statusText.setText("Memulai pemantauan… cek notifikasi");
+        statusText.setText("Memulai pemantauan + Jangan Ganggu… cek notifikasi");
+    }
+
+    private void restoreStaleDndIfNeeded() {
+        boolean serviceRunning = false;
+        ActivityManager activityManager = (ActivityManager) getSystemService(ACTIVITY_SERVICE);
+        for (ActivityManager.RunningServiceInfo info : activityManager.getRunningServices(Integer.MAX_VALUE)) {
+            if (PingMonitorService.class.getName().equals(info.service.getClassName())) {
+                serviceRunning = true;
+                break;
+            }
+        }
+        if (serviceRunning) return;
+
+        android.content.SharedPreferences prefs = getSharedPreferences("gitz_dnd_state", MODE_PRIVATE);
+        if (!prefs.getBoolean("dnd_active", false)) return;
+
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && manager.isNotificationPolicyAccessGranted()) {
+            int previousFilter = prefs.getInt("previous_filter", NotificationManager.INTERRUPTION_FILTER_ALL);
+            manager.setInterruptionFilter(previousFilter);
+            prefs.edit().clear().apply();
+            statusText.setText("Pemantauan tidak aktif — pengaturan Jangan Ganggu dipulihkan.");
+        }
     }
 
     private void showHistory() {
