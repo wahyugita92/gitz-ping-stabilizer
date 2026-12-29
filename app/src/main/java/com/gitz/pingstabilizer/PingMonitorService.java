@@ -5,6 +5,7 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.SharedPreferences;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
@@ -51,6 +52,7 @@ public class PingMonitorService extends Service {
             return START_NOT_STICKY;
         }
         startForeground(NOTIFICATION_ID, buildNotification("Menghubungkan…"));
+        enableDnd();
         if (scheduler == null || scheduler.isShutdown()) {
             appendLog("# SESI DIMULAI," + timestamp());
             appendLog("waktu,host,latency_ms");
@@ -146,12 +148,40 @@ public class PingMonitorService extends Service {
         }
     }
 
+    private void enableDnd() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (!manager.isNotificationPolicyAccessGranted()) return;
+
+        SharedPreferences prefs = getSharedPreferences("gitz_dnd_state", MODE_PRIVATE);
+        if (!prefs.getBoolean("dnd_active", false)) {
+            prefs.edit()
+                    .putInt("previous_filter", manager.getCurrentInterruptionFilter())
+                    .putBoolean("dnd_active", true)
+                    .apply();
+        }
+        manager.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_NONE);
+    }
+
+    private void restoreDnd() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return;
+        SharedPreferences prefs = getSharedPreferences("gitz_dnd_state", MODE_PRIVATE);
+        if (!prefs.getBoolean("dnd_active", false)) return;
+
+        NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (!manager.isNotificationPolicyAccessGranted()) return;
+        int previousFilter = prefs.getInt("previous_filter", NotificationManager.INTERRUPTION_FILTER_ALL);
+        manager.setInterruptionFilter(previousFilter);
+        prefs.edit().clear().apply();
+    }
+
     private void stopMonitoring() {
         if (scheduler != null) {
             scheduler.shutdownNow();
             scheduler = null;
         }
         appendLog("# SESI DIHENTIKAN," + timestamp());
+        restoreDnd();
         stopForeground(true);
         stopSelf();
     }
@@ -162,6 +192,7 @@ public class PingMonitorService extends Service {
             scheduler.shutdownNow();
             scheduler = null;
         }
+        restoreDnd();
         super.onDestroy();
     }
 
