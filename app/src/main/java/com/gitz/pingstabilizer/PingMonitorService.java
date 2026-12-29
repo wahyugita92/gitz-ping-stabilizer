@@ -18,26 +18,71 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
 import java.util.Date;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public class PingMonitorService extends Service {
     private static final String CHANNEL_ID = "gitz_ping_monitor";
     private static final int NOTIFICATION_ID = 4101;
-    private static final String HOST = "1.1.1.1";
+    private static final String[] HOSTS = {"1.1.1.1", "8.8.8.8", "9.9.9.9"};
     private static final int PORT = 443;
     private static final String ACTION_STOP = "com.gitz.pingstabilizer.STOP";
     private static final String LOG_FILE = "ping-history.csv";
     private static final long MAX_LOG_BYTES = 1024 * 1024;
 
     private ScheduledExecutorService scheduler;
-    private final Deque<Long> recentSamples = new ArrayDeque<>();
-    private Long previousSuccess = null;
-    private long jitterTotal = 0;
-    private int jitterPairs = 0;
-    private int lastLatency = -1;
+    private ExecutorService probePool;
+    private final Map<String, ProbeStats> statsByHost = new HashMap<>();
+
+    private static class ProbeStats {
+        final Deque<Integer> recentSamples = new ArrayDeque<>();
+        Integer previousSuccess = null;
+        long jitterTotal = 0;
+        int jitterPairs = 0;
+
+        void add(int latency) {
+            recentSamples.addLast(latency);
+            while (recentSamples.size() > 20) recentSamples.removeFirst();
+            if (latency >= 0) {
+                if (previousSuccess != null) {
+                    jitterTotal += Math.abs(latency - previousSuccess);
+                    jitterPairs++;
+                }
+                previousSuccess = latency;
+            }
+        }
+
+        double lossPercent() {
+            int failures = 0;
+            for (Integer sample : recentSamples) if (sample < 0) failures++;
+            return recentSamples.isEmpty() ? 0 : failures * 100.0 / recentSamples.size();
+        }
+
+        double jitterMs() {
+            return jitterPairs == 0 ? 0 : jitterTotal / (double) jitterPairs;
+        }
+
+        String shortName(String host) {
+            if ("1.1.1.1".equals(host)) return "CF";
+            if ("8.8.8.8".equals(host)) return "Google";
+            return "Quad9";
+        }
+
+        String summary(String host) {
+            int latest = recentSamples.isEmpty() ? -1 : recentSamples.peekLast();
+            String name = shortName(host);
+            if (latest < 0) return name + " gagal";
+            return name + " " + latest + "ms (J " + String.format(Locale.US, "%.0f", jitterMs())
+                    + " / L " + String.format(Locale.US, "%.0f", lossPercent()) + "%)";
+        }
+    }
 
     @Override
     public void onCreate() {
@@ -56,43 +101,45 @@ public class PingMonitorService extends Service {
         if (scheduler == null || scheduler.isShutdown()) {
             appendLog("# SESI DIMULAI," + timestamp());
             appendLog("waktu,host,latency_ms");
+            probePool = Executors.newFixedThreadPool(HOSTS.length);
             scheduler = Executors.newSingleThreadScheduledExecutor();
-            scheduler.scheduleWithFixedDelay(this::measure, 0, 3, TimeUnit.SECONDS);
+            scheduler.scheduleWithFixedDelay(this::measureAllHosts, 0, 3, TimeUnit.SECONDS);
         }
         return START_STICKY;
     }
 
-    private void measure() {
+    private int measureHost(String host) {
         long start = System.nanoTime();
-        int latency = -1;
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(HOST, PORT), 1500);
-            latency = (int) ((System.nanoTime() - start) / 1_000_000L);
-        } catch (Exception ignored) { }
-
-        appendLog(timestamp() + "," + HOST + ":" + PORT + "," + latency);
-        String message;
-        synchronized (recentSamples) {
-            recentSamples.addLast((long) latency);
-            while (recentSamples.size() > 20) recentSamples.removeFirst();
-            if (latency >= 0) {
-                if (previousSuccess != null) {
-                    jitterTotal += Math.abs(latency - previousSuccess);
-                    jitterPairs++;
-                }
-                previousSuccess = (long) latency;
-                lastLatency = latency;
-            }
-            int failures = 0;
-            for (Long sample : recentSamples) if (sample < 0) failures++;
-            double loss = recentSamples.isEmpty() ? 0 : failures * 100.0 / recentSamples.size();
-            double jitter = jitterPairs == 0 ? 0 : jitterTotal / (double) jitterPairs;
-            message = lastLatency < 0
-                    ? "Belum berhasil terhubung • loss " + String.format(Locale.US, "%.0f%%", loss)
-                    : "Terakhir " + lastLatency + " ms • jitter " + String.format(Locale.US, "%.1f ms", jitter)
-                    + " • loss " + String.format(Locale.US, "%.0f%%", loss);
+            socket.connect(new InetSocketAddress(host, PORT), 1500);
+            return (int) ((System.nanoTime() - start) / 1_000_000L);
+        } catch (Exception ignored) {
+            return -1;
         }
-        updateNotification(message);
+    }
+
+    private void measureAllHosts() {
+        Map<String, Future<Integer>> pending = new HashMap<>();
+        for (String host : HOSTS) pending.put(host, probePool.submit(() -> measureHost(host)));
+
+        StringBuilder notification = new StringBuilder();
+        for (String host : HOSTS) {
+            int latency = -1;
+            try {
+                latency = pending.get(host).get(2, TimeUnit.SECONDS);
+            } catch (Exception ignored) { }
+
+            appendLog(timestamp() + "," + host + ":" + PORT + "," + latency);
+            ProbeStats stats = statsByHost.get(host);
+            if (stats == null) {
+                stats = new ProbeStats();
+                statsByHost.put(host, stats);
+            }
+            stats.add(latency);
+            if (notification.length() > 0) notification.append(" | ");
+            notification.append(stats.summary(host));
+        }
+        updateNotification(notification.toString());
     }
 
     private synchronized void appendLog(String line) {
@@ -180,6 +227,10 @@ public class PingMonitorService extends Service {
             scheduler.shutdownNow();
             scheduler = null;
         }
+        if (probePool != null) {
+            probePool.shutdownNow();
+            probePool = null;
+        }
         appendLog("# SESI DIHENTIKAN," + timestamp());
         restoreDnd();
         stopForeground(true);
@@ -191,6 +242,10 @@ public class PingMonitorService extends Service {
         if (scheduler != null) {
             scheduler.shutdownNow();
             scheduler = null;
+        }
+        if (probePool != null) {
+            probePool.shutdownNow();
+            probePool = null;
         }
         restoreDnd();
         super.onDestroy();
