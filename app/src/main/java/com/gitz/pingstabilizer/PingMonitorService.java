@@ -9,6 +9,7 @@ import android.content.SharedPreferences;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
+import android.os.PowerManager;
 
 import java.io.File;
 import java.io.FileOutputStream;
@@ -39,6 +40,7 @@ public class PingMonitorService extends Service {
 
     private ScheduledExecutorService scheduler;
     private ExecutorService probePool;
+    private PowerManager.WakeLock wakeLock;
     private final Map<String, ProbeStats> statsByHost = new HashMap<>();
 
     private static class ProbeStats {
@@ -88,6 +90,10 @@ public class PingMonitorService extends Service {
     public void onCreate() {
         super.onCreate();
         createNotificationChannel();
+        PowerManager powerManager = (PowerManager) getSystemService(POWER_SERVICE);
+        wakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "GitzPingStabilizer:Monitor");
+        wakeLock.setReferenceCounted(false);
+        wakeLock.acquire();
     }
 
     @Override
@@ -97,7 +103,7 @@ public class PingMonitorService extends Service {
             return START_NOT_STICKY;
         }
         startForeground(NOTIFICATION_ID, buildNotification("Menghubungkan…"));
-        enableDnd();
+        try { enableDnd(); } catch (SecurityException ignored) { }
         if (scheduler == null || scheduler.isShutdown()) {
             appendLog("# SESI DIMULAI," + timestamp());
             appendLog("waktu,host,latency_ms");
@@ -232,7 +238,8 @@ public class PingMonitorService extends Service {
             probePool = null;
         }
         appendLog("# SESI DIHENTIKAN," + timestamp());
-        restoreDnd();
+        try { restoreDnd(); } catch (SecurityException ignored) { }
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         stopForeground(true);
         stopSelf();
     }
@@ -247,7 +254,8 @@ public class PingMonitorService extends Service {
             probePool.shutdownNow();
             probePool = null;
         }
-        restoreDnd();
+        try { restoreDnd(); } catch (SecurityException ignored) { }
+        if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         super.onDestroy();
     }
 
