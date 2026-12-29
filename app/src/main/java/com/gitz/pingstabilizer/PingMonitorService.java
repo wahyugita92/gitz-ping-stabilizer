@@ -9,9 +9,13 @@ import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.text.SimpleDateFormat;
 import java.util.ArrayDeque;
+import java.util.Date;
 import java.util.Deque;
 import java.util.Locale;
 import java.util.concurrent.Executors;
@@ -24,6 +28,8 @@ public class PingMonitorService extends Service {
     private static final String HOST = "1.1.1.1";
     private static final int PORT = 443;
     private static final String ACTION_STOP = "com.gitz.pingstabilizer.STOP";
+    private static final String LOG_FILE = "ping-history.csv";
+    private static final long MAX_LOG_BYTES = 1024 * 1024;
 
     private ScheduledExecutorService scheduler;
     private final Deque<Long> recentSamples = new ArrayDeque<>();
@@ -46,6 +52,8 @@ public class PingMonitorService extends Service {
         }
         startForeground(NOTIFICATION_ID, buildNotification("Menghubungkan…"));
         if (scheduler == null || scheduler.isShutdown()) {
+            appendLog("# SESI DIMULAI," + timestamp());
+            appendLog("waktu,host,latency_ms");
             scheduler = Executors.newSingleThreadScheduledExecutor();
             scheduler.scheduleWithFixedDelay(this::measure, 0, 3, TimeUnit.SECONDS);
         }
@@ -60,6 +68,7 @@ public class PingMonitorService extends Service {
             latency = (int) ((System.nanoTime() - start) / 1_000_000L);
         } catch (Exception ignored) { }
 
+        appendLog(timestamp() + "," + HOST + ":" + PORT + "," + latency);
         String message;
         synchronized (recentSamples) {
             recentSamples.addLast((long) latency);
@@ -82,6 +91,25 @@ public class PingMonitorService extends Service {
                     + " • loss " + String.format(Locale.US, "%.0f%%", loss);
         }
         updateNotification(message);
+    }
+
+    private synchronized void appendLog(String line) {
+        try {
+            File file = new File(getFilesDir(), LOG_FILE);
+            if (file.exists() && file.length() > MAX_LOG_BYTES) {
+                File backup = new File(getFilesDir(), "ping-history-previous.csv");
+                if (backup.exists()) backup.delete();
+                file.renameTo(backup);
+            }
+            try (FileOutputStream output = new FileOutputStream(file, true)) {
+                output.write((line + "\n").getBytes("UTF-8"));
+                output.flush();
+            }
+        } catch (Exception ignored) { }
+    }
+
+    private String timestamp() {
+        return new SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(new Date());
     }
 
     private Notification buildNotification(String content) {
@@ -123,6 +151,7 @@ public class PingMonitorService extends Service {
             scheduler.shutdownNow();
             scheduler = null;
         }
+        appendLog("# SESI DIHENTIKAN," + timestamp());
         stopForeground(true);
         stopSelf();
     }
